@@ -1,7 +1,6 @@
 #include "plate.h"
-#include <codecvt>
-#include <locale>
-#include <stdexcept>
+#include <algorithm>
+#include <string_view>
 
 const PlateRule* ruleFor(const std::string& type) {
     static const Car car;
@@ -16,28 +15,33 @@ const PlateRule* ruleFor(const std::string& type) {
 std::string PlateRule::check(const std::string& number, const Regions& regions) const {
     auto split = number.find(' ');
     if (split == std::string::npos) return "Формат";
-    std::u32string serial;
-    try {
-        std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t> decoder;
-        serial = decoder.from_bytes(number.substr(0, split));
-        if (decoder.converted() != split) return "Формат";
-    } catch (const std::range_error&) {
-        return "Формат";
-    }
-
-    const std::u32string letters = U"АВЕКМНОРСТУХ";
+    std::string_view serial(number.data(), split);
     const auto pattern = mask();
-    if (serial.size() != pattern.size()) return "Формат";
+    // В UTF-8 каждый символ имеет один начальный байт.
+    size_t length = std::count_if(serial.begin(), serial.end(), [](unsigned char c) {
+        return (c & 0xC0) != 0x80;
+    });
+    if (length != pattern.size()) return "Формат";
+
+    static const std::set<std::string_view> letters = {
+        "А", "В", "Е", "К", "М", "Н", "О", "Р", "С", "Т", "У", "Х"
+    };
     bool nonzero = false;
-    for (size_t i = 0; i < serial.size(); ++i) {
-        char32_t c = serial[i];
-        if (pattern[i] == 'L') {
-            if (letters.find(c) == std::u32string::npos) return "Буква";
+    for (char token : pattern) {
+        if (serial.empty()) return "Формат";
+        if (token == 'L') {
+            // Каждая разрешённая кириллическая буква занимает два байта.
+            if (serial.size() < 2 || !letters.count(serial.substr(0, 2)))
+                return "Буква";
+            serial.remove_prefix(2);
         } else {
-            if (c < U'0' || c > U'9') return "Цифра";
-            if (c != U'0') nonzero = true;
+            char c = serial.front();
+            if (c < '0' || c > '9') return "Цифра";
+            if (c != '0') nonzero = true;
+            serial.remove_prefix(1);
         }
     }
+    if (!serial.empty()) return "Формат";
     if (!nonzero) return "Нулевая серия";
     if (!regions.count(number.substr(split + 1))) return "Регион";
     return "OK";
